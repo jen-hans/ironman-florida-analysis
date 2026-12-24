@@ -56,7 +56,7 @@ ironman-florida-analysis/
 ├── ironman_analysis.Rmd
 ├── ironman-florida-analysis.Rproj
 ├── data/
-│   ├── README.md
+│   ├── data_provenance.md
 │   └── raw/
 │       ├── IM_Florida_20.csv
 │       └── IM_Florida_21.csv
@@ -91,7 +91,7 @@ For the original Word or PDF output formats, choose the corresponding format in 
 
 ## Data availability and limitations
 
-The 2020 and 2021 datasets were provided to the author as part of a graduate-level statistics course. The author did not independently retrieve them; the original source URL, retrieval dates and redistribution terms were not provided. The archive contains these original course-supplied CSVs for local reproduction. The files contain identifiable athlete names; verify permissions before publishing the datasets or report publicly. See [data documentation](data/README.md).
+The 2020 and 2021 Ironman Florida datasets were provided through DS 705, a graduate-level data science course offered by the Universities of Wisconsin in Spring 2026. The original data provider and redistribution terms were not identified in the assignment materials. See [data provenance](data/data_provenance.md) for source information, variable definitions, and data processing details.
 
 Name-based linkage is imperfect, the comparison is limited to observed finishers in these two races, and the study does not establish causality. The decision tree used 2020 overall time as its response, so its splits describe within-year relationships, not necessarily future performance. The regression and test results should not be generalized to other races or years without additional validation.
 
