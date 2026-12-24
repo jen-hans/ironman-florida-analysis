@@ -1,0 +1,632 @@
+---
+title: "Project Three: The Ironman Triathalon"
+output:
+  word_document: default
+  pdf_document: default
+date: "Jennifer Hans; 2026-05-3"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(dplyr)
+library(knitr)
+library(GGally)
+library(gtsummary)
+library(sjPlot)
+library(gridExtra)
+library(ggplot2)
+```
+### Introduction
+
+An Ironman triathlon represents an extreme test of endurance, challenging athletes to cover 140.6 miles in a single event, including a 2.4-mile swim, a 112-mile cycling segment, and a 26.2-mile run. This report analyzes results from the Florida Ironman competitions conducted in 2020 and 2021.
+
+The main focus of this analysis is on athletes who completed the race in both years. The goal is to evaluate whether performance measures from the 2020 race—specifically swim, bike, run, and transition times—along with demographic factors such as gender and age group, are useful in explaining differences in overall race time in 2021. By examining these relationships, the analysis aims to assess how well prior performance can serve as an indicator of future results in a demanding endurance setting.
+
+
+
+#### Data Tidying
+
+The 2020 dataset includes 1,354 athletes, while the 2021 dataset includes 2,333 athletes. As an initial step, time variables recorded in HR:MM:SS or MM:SS:00 format were converted into numeric values representing minutes. A transition time variable, trans_min, was then created to capture the time spent transitioning between events, calculated as:
+
+|Transition Time = Overall Time − (Swim Time + Bike Time + Run Time)|
+
+In the 2020 dataset, 214 athletes were missing at least one segment or overall time value, resulting in missing transition times, denoted with NA. In the 2021 dataset, 648 athletes had similar missing values.
+
+As a final preparation step prior to joining the datasets, an age group variable, Age_Group, was created from the Division variable by removing the gender designation from each value. 
+ 
+Two categories within the AgeGroup variable, PRO and PC, do not represent traditional age groups but instead denote professional athletes and physically challenged athletes. These categories were retained in the dataset rather than removed, as excluding them would restrict the analysis to amateur, able-bodied participants and omit important subgroups. However, these groups are conceptually distinct from age-based categories and should be interpreted accordingly in the analysis.
+
+The table below provides a glimpse of the 2020 dataset, including only the variables used in this analysis.
+
+
+```{r, echo=FALSE, include=FALSE}
+IM_20<-read.csv("data/raw/IM_Florida_20.csv")
+IM_21<-read.csv("data/raw/IM_Florida_21.csv")
+
+#Checking to see how many values in these columns are missing and will be converted to NA
+sum(apply(IM_20[c("OverallTime", "SwimTime", "BikeTime", "RunTime")] == "", 1, any))
+
+sum(apply(IM_21[c("OverallTime", "SwimTime", "BikeTime", "RunTime")] == "", 1, any))
+
+#sapply is iterating over the parts list of vectors, one vector at a time.  Function(p) is the instructions on what to do with each vector that iterates through, so each vector from the parts list is named p.  p[1] is the first value in the current vector.
+convert_to_minutes <- function(x) {
+  parts <- strsplit(x, ":")
+
+  sapply(parts, function(p) {
+    # make sure there are exactly 3 pieces to ignore missing values "", if there is missing value it returns NA to the created columns
+    if (length(p) != 3) return(NA)
+
+    if (as.numeric(p[1]) >= 18) {
+      as.numeric(p[1]) +
+        as.numeric(p[2]) / 60 +
+        as.numeric(p[3]) / 3600
+    } else {
+      as.numeric(p[1]) * 60 +
+        as.numeric(p[2]) +
+        as.numeric(p[3]) / 60
+    }})}
+
+IM_20$Overall_min<-convert_to_minutes(IM_20$OverallTime)
+IM_20$Swim_min<-convert_to_minutes(IM_20$SwimTime)
+IM_20$Bike_min<-convert_to_minutes(IM_20$BikeTime)
+IM_20$Run_min<-convert_to_minutes(IM_20$RunTime)
+
+IM_20 <- IM_20|>
+  mutate(Trans_min=Overall_min-Swim_min-Bike_min-Run_min, AgeGroup=factor(substring(Division,2)))
+
+IM_21$Overall_min<-convert_to_minutes(IM_21$OverallTime)
+IM_21$Swim_min<-convert_to_minutes(IM_21$SwimTime)
+IM_21$Bike_min<-convert_to_minutes(IM_21$BikeTime)
+IM_21$Run_min<-convert_to_minutes(IM_21$RunTime)
+
+IM_21 <- IM_21|>
+  mutate(Trans_min=Overall_min-Swim_min-Bike_min-Run_min, AgeGroup=factor(substring(Division,2)))
+
+
+#checking for max value of OverallTime to use in function above.  Since OverallTime is a character variable, the max will not return the numeric max.  So must use function to convert to minutes first, then check for max, and then use that hour as the cutoff for the true/false in function. Which gives "17:28:26" and "16:57:23".  So I will use 18 as the cutoff. 
+
+IM_20$OverallTime[which.max(IM_20$Overall_min)]
+
+IM_21$OverallTime[which.max(IM_21$Overall_min)]
+
+#data.frame(`Age Group`=levels(IM_20$AgeGroup))
+#kable(data.frame(`Age Group` = levels(IM_20$AgeGroup)),col.names = "Age Group")
+```
+
+#### Iron Man 2020 Dataset Glimpse
+
+```{r,echo=FALSE}
+IM_20 |>
+  select(Name, AgeGroup, Overall_min, Swim_min, Bike_min, Run_min, Gender, Trans_min) |>
+  mutate(across(where(is.numeric),~round(.,2)))|>
+  head(5)|>
+  kable()
+```
+
+
+#### Data Joining
+
+Because the goal is to analyze athletes who competed in both 2020 and 2021, the datasets were merged to include performance metrics from both years for every athlete that finished in both years. As a result, the joined dataset is considerably smaller than either dataset individually. In addition, athletes with duplicate names in either the 2020 or 2021 dataset were removed prior to merging, as it was not possible to uniquely match records across years.
+
+Since a unique identifier was not available, the datasets were joined using athlete names. Names are not guaranteed to uniquely or consistently identify individuals, which may lead to mismatches (different individuals sharing the same name) or missed matches (the same individual recorded slightly differently across years). Consequently, the merged dataset may contain some inaccuracies, potentially introducing noise or bias and affecting the reliability of conclusions.
+
+```{r,echo=FALSE, include=FALSE}
+dup_2020 <- IM_20 |>
+  count(Name) |>
+  filter(n > 1)
+
+dup_2021 <- IM_21 |>
+  count(Name) |>
+  filter(n > 1)
+
+IM_20 <- IM_20 |>
+  filter(!Name %in% dup_2020$Name,
+         FinishStatus=="Finisher")
+
+IM_21 <- IM_21 |>
+  filter(!Name %in% dup_2021$Name,
+         FinishStatus=="Finisher")
+```
+
+```{r, echo=FALSE}
+#Joining datasets by athlete name
+#Renaming the variables to correspond with their year before joining, except Name column. 
+IM_20 <- IM_20 |> rename_with(~ paste0(., "_20"))
+IM_21 <- IM_21 |> rename_with(~ paste0(., "_21"))
+
+IM_both <- inner_join(IM_20, IM_21, by = c("Name_20"="Name_21"))|>
+  mutate(Name=Name_20)|>
+  select(-Name_20)|>
+  select(Name, everything())
+```
+
+
+To evaluate the quality of the name-based join, age group classifications from 2020 and 2021 were compared for matched athletes. Because the races occurred in consecutive years, an athlete’s age group would be expected to remain the same or increase by at most one category. Larger discrepancies were flagged as potential mismatches, likely due to athletes sharing the same name.
+
+This serves as a useful screening tool, as implausible age group changes strongly suggest incorrect matches. However, it is not a perfect solution, since a plausible age group does not guarantee that the records correspond to the same individual. Additionally, PRO and PC categories cannot be evaluated using this method because age information is not available, and athletes may legitimately move into or out of these groups.
+
+After applying this quality check, one athlete was identified as suspicious due to age group changes exceeding one category. The final joined dataset contains 167 athletes—48 females and 119 males—who completed the Florida Ironman in both 2020 and 2021.
+
+
+```{r, echo=FALSE, results = "asis"}
+#Create the age groups as factor levels.  Leave out PRO and PC, they will become NA.  
+age_levels <- c("18-24", "25-29", "30-34", "35-39", "40-44", "45-49",
+                "50-54", "55-59", "60-64", "65-69", "70-74", "75-79", "80+", "PRO", "PC")
+
+IM_both$AgeGroup_20 <- factor(IM_both$AgeGroup_20, levels = age_levels)
+IM_both$AgeGroup_21 <- factor(IM_both$AgeGroup_21, levels = age_levels)
+
+IM_both$age_diff <- ifelse(
+  IM_both$AgeGroup_20 %in% c("PRO", "PC") | IM_both$AgeGroup_21 %in% c("PRO", "PC"), NA, abs(as.numeric(IM_both$AgeGroup_21) - as.numeric(IM_both$AgeGroup_20)))
+
+suspicious_matches <- IM_both |>
+  filter(!is.na(age_diff) & age_diff > 1)
+
+#table for display
+#suspicious_matches |>
+ # select(Name, AgeGroup_20, AgeGroup_21) |>
+ # kable(col.names = c("Name", "Age Group (2020)", "Age Group (2021)"))
+
+#remove the suspicious matches
+IM_clean <- IM_both[
+  is.na(IM_both$age_diff) | IM_both$age_diff <= 1,]
+
+#Number of males vs females
+#table(IM_clean$Gender_20)
+```
+
+### Early Data Analysis
+
+A scatterplot matrix was used to examine both univariate distributions and pairwise relationships among variables. The matrix shows clear positive linear relationships between 2020 split times (swim, bike, and run) and 2021 overall performance, indicating that athletes with slower split times in 2020 generally had slower overall times in 2021. Run and bike times exhibit the strongest associations with 2021 overall time (correlations ≈ 0.78 and 0.76), while swim time shows a slightly weaker, though still meaningful, relationship (≈ 0.68).
+
+These relationships appear approximately linear, with no strong evidence of curvature, supporting the use of linear modeling. There is some indication of increasing variability at higher times, particularly for bike and run segments, where the spread widens among slower athletes.
+
+The diagonal density plots indicate slight right skewness across all time variables, which is typical in endurance events where a small number of athletes have substantially slower times. The overall time is the most symmetric since it is a combination of variables, but also because we removed athletes that did not finish either race. A few observations may be considered outliers, though they likely reflect natural variation rather than data errors; these are most noticeable in bike times.
+
+Gender differences are present but not consistent across all components. Male athletes tend to have faster median bike and overall times, while female athletes show faster median swim and run times. Overall, these differences are modest, with substantial overlap between gender distributions.
+
+#### Scatter Plot Matrix Ironman 2020 vs Overall Time 2021
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+#Creating scatterplot matrix and renaming
+
+IM_clean_scatter <- IM_clean |>
+  rename(
+    "Swim\n(2020)" = Swim_min_20,
+    "Bike\n(2020)" = Bike_min_20,
+    "Run\n(2020)"  = Run_min_20,
+    "Overall\n(2021)" = Overall_min_21,
+    "Gender\n(2020)" = Gender_20
+  )
+```
+```{r, echo=FALSE, message=FALSE, warning=FALSE}
+IM_clean_scatter |>
+  select(`Swim\n(2020)`, `Bike\n(2020)`, `Run\n(2020)`, `Overall\n(2021)`, `Gender\n(2020)`) |>
+  ggpairs(
+    aes(color = `Gender\n(2020)`, alpha = 0.5),
+    upper = list(continuous = wrap("cor", size = 3)),
+    lower = list(continuous = wrap("points", size = 1.2)),
+    diag = list(continuous = wrap("densityDiag"), discrete = wrap("barDiag"))
+  ) + 
+  theme(strip.text = element_text(size = 8))
+```
+
+### Univariate Linear Regression Models
+
+To evaluate the relationship between individual 2020 event times and overall race performance in 2021, we constructed four separate simple linear regression models. Each model included a single predictor variable corresponding to one event time from the 2020 race (swim, bike, run, or transition), with the response variable defined as overall time in the 2021 race.
+
+$\widehat{\text{Overall Time}}_{2021} = 249.86 + 6.73 \times \text{Swim}_{2020}$
+
+$\widehat{\text{Overall Time}}_{2021} = 23.04 + 2.17 \times \text{Bike}_{2020}$
+
+$\widehat{\text{Overall Time}}_{2021} = 318.77 + 1.55 \times \text{Run}_{2020}$
+
+$\widehat{\text{Overall Time}}_{2021} = 585.60 + 10.01 \times \text{Transition}_{2020}$
+
+Each coefficient represents the expected change in overall 2021 race time (in minutes) associated with a one-minute increase in the corresponding 2020 event time.
+
+All four 2020 event times are statistically significant predictors of 2021 overall time, as none of the confidence intervals include zero. Seen in the Regression Table and Forest Plot below, transition time shows the largest estimated effect, with each additional minute in 2020 transition associated with a 10-minute increase in 2021 overall time (95% CI: 8.3, 12), followed by swim time (6.7 minutes; 95% CI: 5.6, 7.8). Bike and run times also demonstrate positive associations, though with smaller effects, at 2.2 (95% CI: 1.9, 2.5) and 1.5 minutes (95% CI: 1.4, 1.7), respectively.
+
+While all event times are significant predictors of overall performance, the larger coefficients for swim and transition times likely reflect broader differences in athlete ability rather than the isolated impact of those segments. Athletes with slower swim and transition times tend to also perform worse overall, suggesting that these measures may serve as indicators of overall fitness, efficiency, or race experience. Also a 1-minute change in swim is a bigger relative change than a 1-minute change in bike or run
+
+#### Regression Table & Forest Plot
+
+```{r, echo=FALSE, fig.width=12, fig.height=5, warning=FALSE, message=FALSE}
+
+mod_swim <- lm(Overall_min_21 ~ Swim_min_20, data = IM_clean)
+
+mod_bike <- lm(Overall_min_21 ~ Bike_min_20, data = IM_clean)
+
+mod_run <- lm(Overall_min_21 ~ Run_min_20, data = IM_clean)
+
+mod_trans <- lm(Overall_min_21 ~ Trans_min_20, data = IM_clean)
+
+###Regression table information
+uni_table <- IM_clean |>
+  select(Swim_min_20, Bike_min_20, Run_min_20, Trans_min_20, Overall_min_21) |>
+  tbl_uvregression(
+    y = Overall_min_21,
+    method = lm,
+    label = list(
+      Swim_min_20 ~ "Swim (2020)",
+      Bike_min_20 ~ "Bike (2020)",
+      Run_min_20 ~ "Run (2020)",
+      Trans_min_20 ~ "Transition (2020)")) |>
+  
+  modify_column_hide(c(p.value, stat_n)) |>
+  
+  modify_header(
+    estimate ~ "**Change in Overall Time (min)**",
+    label ~ "**Event**")
+
+###Manually building the forest plot using ggplot
+forest_data <- data.frame(
+  Event = c("Swim (2020)", "Bike (2020)", "Run (2020)", "Transition (2020)"),
+  Estimate = c(
+    coef(mod_swim)[2],
+    coef(mod_bike)[2],
+    coef(mod_run)[2],
+    coef(mod_trans)[2]
+  ),
+  Lower = c(
+    confint(mod_swim)[2, 1],
+    confint(mod_bike)[2, 1],
+    confint(mod_run)[2, 1],
+    confint(mod_trans)[2, 1]
+  ),
+  Upper = c(
+    confint(mod_swim)[2, 2],
+    confint(mod_bike)[2, 2],
+    confint(mod_run)[2, 2],
+    confint(mod_trans)[2, 2]
+  ),
+  N = c(
+    nobs(mod_swim),
+    nobs(mod_bike),
+    nobs(mod_run),
+    nobs(mod_trans))
+)
+
+forest_data$Event <- factor(
+  forest_data$Event,
+  levels = c("Transition (2020)", "Run (2020)", "Bike (2020)", "Swim (2020)")
+)
+# To add n=sample size for categories, but this plot has all n=167
+#forest_data$Event <- paste0(forest_data$Event, " (n = ", forest_data$N, ")")
+
+forest_plot <- ggplot(forest_data, aes(x = Estimate, y = Event)) +
+  geom_point(size = 3) +
+  geom_errorbarh(aes(xmin = Lower, xmax = Upper), height = 0.2) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_text(aes(label = round(Estimate, 2)), vjust = -0.7) +
+  labs(
+    x = "Change in Overall Time (2021, min) per 1-min increase in Event Time",
+    y = "Event",
+    title = "Univariate Regression Coefficients with 95% Confidence Intervals"
+  ) +
+  theme_minimal()
+
+###Converting the regression table to a grob so can use gridextra to arrange the table and forest plot
+table_df <- uni_table$table_body |>
+  dplyr::select(label, estimate, ci) |>
+  dplyr::rename(
+    Event = label,
+    `Change in Overall Time (min)` = estimate,
+    `95% CI` = ci)
+
+table_grob <- gridExtra::tableGrob(
+  as.data.frame(table_df),
+  rows = NULL
+)
+grid.arrange(
+  table_grob,
+  forest_plot,
+  ncol = 2
+)
+
+```
+
+### Multivariate Linear Regression Models
+Before beginning variable selection, I verified that all variables were appropriately structured and that each category of the categorical variable had sufficient sample size. After identifying several age groups with fewer than five athletes, I collapsed these into a revised variable, Division, by combining the older age groups and removing the PC category.
+
+```{r, echo=FALSE, include=FALSE}
+IM_clean |>
+  count(AgeGroup_20)
+
+#Collapsing age groups with low n values, removing PC since only n=1.  
+IM_Clean_Div_Collap <- IM_clean |>
+  filter(AgeGroup_20 != "PC") |>
+  mutate(Division  = case_when(
+    AgeGroup_20 %in% c("18-24", "25-29") ~ "18-29",
+    AgeGroup_20 %in% c("60-64", "65-69", "70-74", "75-79") ~ "60-79",
+    TRUE ~ AgeGroup_20
+  ))
+
+#Making PRO the reference category
+IM_Clean_Div_Collap<-IM_Clean_Div_Collap|>
+  mutate(Division=relevel(factor(Division), ref= "PRO"))
+
+Division_Counts<-IM_Clean_Div_Collap|>
+  mutate(Division=as.factor(Division))|>
+  count(Division)
+Division_Counts
+```
+Now that Division was an appropriate variable, I used a decision tree to prune out variables that do not improve the model. I set the complexity parameter in the decision tree function to 0.01, which resulted in a smaller tree by preventing splits that contribute little to the model, aiming towards an efficient and more interpretable explanatory model.
+
+```{r, echo=FALSE}
+#decision tree
+
+tree_data<-IM_Clean_Div_Collap|>
+  dplyr::select(Overall_min_20, Swim_min_20, Bike_min_20, Run_min_20, Trans_min_20, Division)
+
+tree<-rpart::rpart(Overall_min_20~.,data=tree_data,cp=0.01)
+rpart.plot::rpart.plot(tree)
+
+```
+The decision tree highlights strong interaction effects among the performance variables. In particular, run and bike times exhibit a clear global interaction, as the effect of cycling performance varies depending on an athlete’s running ability and appears early in the tree, influencing a large portion of the data. In contrast, transition time plays a more local role: it does not appear at the top of the tree and only becomes relevant after specific run and bike conditions are met, indicating that its impact is limited to certain athlete profiles. Additionally, swim time is not selected by the tree, suggesting that it does not provide meaningful additional information once run and bike performance are accounted for. Overall, the tree indicates that run and bike are the primary drivers of overall time, with transition contributing conditionally and swim offering little unique predictive value.
+
+Deciding on a first model in the iterative search for a solid explanatory model, I chose to leave Swim time in the model, even though the tree did not indicate it added value. 
+
+$\widehat{\text{Overall Time}}_{2021} = \beta_0 + \beta_1 \text{Bike}_{2020} + \beta_2 \text{Run}_{2020} + \beta_3 (\text{Bike}_{2020} \times \text{Run}_{2020}) + \beta_4 \text{Trans}_{2020} + \beta_5 \text{Swim}_{2020}$
+
+From the coefficient table below, you can see that Transition time and the interaction between Biking and Running time were not statistically significant at alpha=0.05. And, interestingly, Swimming time is statistically significant. 
+
+#### Model 1 Summary
+
+```{r, echo=FALSE}
+model_1<-lm(Overall_min_21~ Bike_min_20*Run_min_20 + Trans_min_20 + Swim_min_20, data= IM_Clean_Div_Collap)
+
+coef_table <- summary(model_1)$coefficients
+
+coef_df <- as.data.frame(coef_table)
+coef_df <- round(coef_df, 3)
+rownames(coef_df) <- c(
+  "β₀ (Intercept)",
+  "β₁ Bike (2020)",
+  "β₂ Run (2020)",
+  "β₄ Transition (2020)",
+  "β₅ Swim (2020)",
+  "β₃ Bike × Run (2020)"
+)
+kable(coef_df, align = "l")
+
+```
+For the second model, I removed the interaction term and left the single variable Biking and Running terms, and also removed transition time. 
+
+#### Model 2 Summary
+
+```{r, echo=FALSE}
+model_2<-lm(Overall_min_21~ Bike_min_20 + Run_min_20 + Swim_min_20, data= IM_Clean_Div_Collap)
+
+coef_table_2 <- summary(model_2)$coefficients
+
+coef_df_2 <- as.data.frame(coef_table_2)
+coef_df_2 <- round(coef_df_2, 3)
+rownames(coef_df_2) <- c(
+  "β₀ (Intercept)",
+  "β₁ Bike (2020)",
+  "β₂ Run (2020)",
+  "β₃ Swim (2020)"
+)
+kable(coef_df_2, align = "l")
+```
+All variables were statistically significant in Model 2, shown in the table above, so I moved on to a diagnostic plot, which demonstrated that model 2 appears to reasonably meet the key assumptions for using a linear model. The residuals do not show a clear pattern, suggesting the relationships are fairly linear. The spread of the residuals is fairly consistent, with some  variation in the middle range, but it is clear there is not perfectly equal variance. The Q-Q plot shows small deviations at the extremes, but overall the residuals are close to normally distributed. There are no major outliers or influential points, and independence of observations is assumed. Overall, the model assumptions are reasonably satisfied, making the model appropriate for use. To address the remaining issues with unequal variance, I explored several transformations of both the response and predictor variables, including log, quadratic, and Box-Cox transformations. However, these approaches did not sufficiently improve the residual variance to justify the added complexity, particularly for an explanatory model. Therefore, I proceeded to check key metrics and predictions with Model 2 using a training dataset and a test dataset.
+
+```{r, echo=FALSE, include=FALSE}
+#### Regression Diagnostic Plots: Model 2
+model_2 <-lm(Overall_min_21~ Bike_min_20 + Run_min_20 + Swim_min_20, data= IM_Clean_Div_Collap)
+par(mfrow=c(2,2))
+plot(model_2)
+```
+
+
+#### Model Metrics and Observed vs. Predicted Plot: Model 2
+
+```{r,echo=FALSE, message=FALSE, results='asis'}
+library(caret)
+set.seed(123)
+train_index = createDataPartition(
+  IM_Clean_Div_Collap$Overall_min_20,
+  times = 1,
+  p = 0.7,
+  list = FALSE,
+  groups = 1)
+IM_train <- IM_Clean_Div_Collap[ train_index, ]
+IM_test  <- IM_Clean_Div_Collap[-train_index, ]
+
+model <- lm(Overall_min_21~ Bike_min_20 + Run_min_20 + Swim_min_20, data= IM_train)
+
+IM_test = IM_test |>
+  mutate(pred_Overall_min_21 =predict(model, newdata =
+IM_test)) #create a new column in IM_test dataset that has predicted values of minutes using the model, based on the values in the IM_test dataset.  So there will be actual overall min value and a predicted overall min value.
+
+MAPE = mean(abs((IM_test$Overall_min_21 - IM_test$pred_Overall_min_21) / IM_test$Overall_min_21) * 100)
+RMSE = sqrt(mean((IM_test$Overall_min_21 - IM_test$pred_Overall_min_21)^2))
+
+plot(IM_test$Overall_min_21, IM_test$pred_Overall_min_21,
+     xlab = "Actual", ylab = "Predicted")
+abline(0, 1, col = "red")
+
+cat(paste0("MAPE: ", round(MAPE, 2), "%, RMSE: ", round(RMSE, 2)))
+
+```
+
+The model achieved a mean absolute percentage error of approximately 5.9% and a root mean squared error of 61 minutes on the test dataset, indicating strong predictive performance. While the model captures the overall structure well, the Observed vs Predicted plot shows a consistent pattern of overestimating lower values and underestimating higher values, suggesting that it does not fully capture nonlinear behavior at the extremes. To meaningfully improve the model, a piecewise approach (guided by the splits identified in the decision tree) would likely be necessary.
+
+Moving on with Model 2 as our Final Model:
+
+$\widehat{\text{Overall Time}}_{2021} = 5.288 + 0.808 \times\text{Bike}_{2020} + 0.890 \times\text{Run}_{2020} + 2.779 \times\text{Swim}_{2020}$
+
+```{r, echo=FALSE, message=FALSE}
+
+conf_model_2 <- confint(model_2)
+
+forest_data_Model <- data.frame(
+  Event = c("Bike (2020)", "Run (2020)", "Swim (2020)"),
+  Estimate = coef(model_2)[c("Bike_min_20", "Run_min_20", "Swim_min_20")],
+  Lower = conf_model_2[c("Bike_min_20", "Run_min_20", "Swim_min_20"), 1],
+  Upper = conf_model_2[c("Bike_min_20", "Run_min_20", "Swim_min_20"), 2]
+)
+
+forest_data_Model$Event <- factor(
+  forest_data_Model$Event,
+  levels = c("Swim (2020)", "Run (2020)", "Bike (2020)")
+)
+
+forest_plot_Model <- ggplot(forest_data_Model, aes(x = Estimate, y = Event)) +
+  geom_point(size = 3) +
+  geom_errorbarh(aes(xmin = Lower, xmax = Upper), height = 0.2) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_text(aes(label = round(Estimate, 2)), vjust = -0.7) +
+  labs(
+    x = "Change in Overall Time (2021, min) per 1-min increase in Event Time,\n all other events held constant",
+    y = "Event",
+    title = "Multivariate Regression Coefficients\n with 95% Confidence Intervals"
+  ) +
+  theme_minimal() + 
+  theme(
+  plot.title = element_text(size = 10),
+  axis.title.x = element_text(size = 8),
+  axis.title.y = element_text(size=8))
+
+forest_plot_Model
+
+```
+
+Shown above, all three predictors—bike, run, and swim times from 2020—are statistically significant and positively associated with overall race time in 2021, indicating that slower split times in 2020 are linked to slower overall performance in the following year. Run time has the largest t-value, suggesting it is the most influential predictor in the model, followed by swim and bike. Although the swim coefficient is numerically larger, this reflects the scale of the variable rather than overall importance. The intercept is not statistically significant, which is not concerning in this context, as it represents the predicted overall time when all predictors are zero, a scenario that is not practically meaningful. Overall, the results indicate that run performance is the strongest driver of overall time, with bike and swim also contributing significantly to performance differences across years.
+
+### How Repeat Athletes Compare to Others 
+
+After looking at repeat athletes on their own, we compared 2021 race times between two groups: athletes who only completed the 2021 race (non-repeat athletes) and those who completed both the 2020 and 2021 races (repeat athletes). The goal was to see if prior experience shows up in performance.
+
+We started with boxplots for each event, transition time, and overall time, grouped by repeat status, along with a summary table of averages and variability (standard deviation).    
+
+
+```{r,echo=FALSE, message=FALSE, warning=FALSE}
+#IM_Clean for 2021 and 2020 finishers
+
+IM_21_Repeat <- IM_21 |>
+  mutate(Repeat = if_else(
+      Name_21 %in% IM_clean$Name,
+      "Yes", "No"))
+
+
+library(tidyr)
+#create tidy dataset with five entries for each athlete to display the four events + overall
+plot_data <- IM_21_Repeat |>
+  pivot_longer(
+    cols = c(Overall_min_21, Swim_min_21, Run_min_21, Bike_min_21, Trans_min_21),
+    names_to = "Event",
+    values_to = "Time_Min")
+
+plot_data <- plot_data|>
+mutate(
+    Event = recode(Event,
+      "Overall_min_21" = "Overall",
+      "Swim_min_21"    = "Swim",
+      "Bike_min_21"    = "Bike",
+      "Run_min_21"     = "Run",
+      "Trans_min_21"   = "Transition")
+  )
+
+summary_IM<- plot_data|>
+  group_by(Repeat, Event) |>
+  summarise(
+    mean = round(mean(Time_Min, na.rm = TRUE),1),
+    sd = round(sd(Time_Min, na.rm = TRUE),2),
+    .groups = "drop"
+  )|>
+  pivot_wider(names_from = Repeat,
+              values_from = c(mean,sd))|>
+  mutate(Mean_Percent_Diff=round(((mean_Yes-mean_No)/mean_No)*100,3))|>
+  mutate(SD_Percent_Diff=round(((sd_Yes-sd_No)/sd_No)*100,3))
+
+summary_IM <- summary_IM |>
+  mutate(
+    Event = recode(Event,
+      "Overall_min_21" = "Overall",
+      "Swim_min_21"    = "Swim",
+      "Bike_min_21"    = "Bike",
+      "Run_min_21"     = "Run",
+      "Trans_min_21"   = "Trans",
+      "Gender_21" = "Gender"
+    )
+  )
+
+ggplot(plot_data, aes(x = Time_Min, fill = Repeat)) +
+  geom_boxplot(alpha = 0.4) +
+  facet_wrap(~ Event, scales = "free") +
+  labs(
+    title = "Distribution of Event Times by Repeat Status",
+    x = "Time (minutes)",
+    y = "Density") +
+  theme_minimal()
+
+summary_IM_df <- as.data.frame(summary_IM)
+
+library(kableExtra)
+
+colnames(summary_IM_df) <- c(
+  "Event",
+  "No", "Repeat",
+  "No", "Repeat",
+  "Mean",
+  "SD"
+)
+
+kable(summary_IM_df, col.names=c(
+  "Event",
+  "(New) Mean", "(Repeat) Mean",
+  "(New) SD", "(Repeat) SD",
+  "Mean % Diff",
+  "SD % Diff"
+), align = "l")
+
+
+```
+Across the board, repeat athletes tend to have faster average times, but also more spread in their results. In other words, they’re faster on average, but less consistent. Non-repeat athletes, on the other hand, are more tightly grouped around the average, suggesting more similar performance levels across that group.
+
+You can also see this in the density plots. The overall shapes are pretty similar between the two groups, but non-repeat athletes are more clustered around the center, while repeat athletes are more spread out. This likely reflects a mix of very experienced athletes and more casual returners within the repeat group. There also may be some survivorship bias — perhaps only athletes who finished in 2020 would typically come back in 2021, which would help pull the average time lower for repeat athletes.
+
+One of the more interesting findings is that gender differences are more noticeable among repeat athletes. Male repeat athletes show a wider range of outcomes, with both faster and slower times, while female repeat athletes are more tightly grouped. For non-repeat athletes, the performance patterns between males and females look much more similar.
+
+```{r, echo=FALSE}
+#overall time repeat vs no repeat, by gender
+gender_density<-ggplot(plot_data|>filter(Event=="Overall"), aes(x = Time_Min, fill = Gender_21)) + geom_density(alpha = 0.4) +
+  facet_wrap(~ Repeat, scales = "free") +
+  labs(
+    title = "Distribution of Overall Time by Repeat Status",
+    x = "Time (minutes)",
+    y = "Density",
+    fill="Gender") +
+  theme_minimal()
+gender_density
+```
+Repeat athletes tend to achieve faster overall finish times than non-repeat athletes, indicating a performance benefit associated with prior experience. However, this group also exhibits greater variability in outcomes, suggesting a wider range of ability levels and race strategies among returning participants.
+
+Notably, gender differences are more pronounced among repeat athletes: male performances show a broader distribution with both faster and slower outcomes, while female performances are more tightly clustered. In contrast, non-repeat athletes display more similar performance patterns across genders, with less variability overall.
+
+### Conclusion 
+
+This analysis shows that performance in the 2020 race is a strong indicator of overall results in 2021, with bike, run, and swim times all serving as meaningful predictors. Among these, run performance emerged as the most influential driver of overall race time, highlighting its importance in endurance outcomes.
+
+When comparing athlete groups, repeat participants—those who completed both races—tend to perform faster on average than non-repeat athletes, suggesting a clear benefit from prior experience. However, repeat athletes also display greater variability in their results, indicating a wider range of ability levels and race strategies within this group.
+
+Notably, gender differences are more pronounced among repeat athletes, with male performances showing a broader spread and female performances remaining more tightly clustered. In contrast, non-repeat athletes exhibit more consistent performance patterns across genders.
+Overall, the findings suggest that while prior performance is a strong predictor of future results, experience not only improves average outcomes but also introduces greater diversity in performance—particularly across different athlete groups and genders.
+
+
+
+
+```{r,eval=FALSE, include=FALSE, echo=FALSE}
+summary<-IM_clean |>
+  group_by(Gender_20, AgeGroup_20) |>
+  summarise(
+    mean_swim_20 = mean(Swim_min_20, na.rm = TRUE),
+    mean_bike_20 = mean(Bike_min_20, na.rm = TRUE),
+    mean_run_20  = mean(Run_min_20, na.rm = TRUE),
+    mean_overall_21 = mean(Overall_min_21, na.rm = TRUE),
+    n = n(),
+    .groups = "drop"
+  )
+summary
+```
